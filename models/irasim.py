@@ -58,9 +58,19 @@ class Attention(nn.Module):
         self.attn_drop = nn.Dropout(attn_drop)
         self.proj = nn.Linear(dim, dim)
         self.proj_drop = nn.Dropout(proj_drop)
+        
+        # For attention analysis
+        self.capture_attention = False
+        self.last_attention_weights = None
+        self.last_input_tokens = None
+        self.last_qkv = None
 
     def forward(self, x):
         B, N, C = x.shape
+        
+        # Store input tokens for analysis
+        if self.capture_attention:
+            self.last_input_tokens = x.detach().clone()
         
         if self.attention_mode == 'xformers': # cause loss nan while using with amp
             x = xformers.ops.memory_efficient_attention(q, k, v).reshape(B, N, C)
@@ -75,8 +85,18 @@ class Attention(nn.Module):
         elif self.attention_mode == 'math':
             qkv = self.qkv(x).reshape(B, N, 3, self.num_heads, C // self.num_heads).permute(2, 0, 3, 1, 4).contiguous()
             q, k, v = qkv.unbind(0)   # make torchscript happy (cannot use tensor as tuple)
+            
+            # Store QKV for analysis
+            if self.capture_attention:
+                self.last_qkv = {'q': q.detach().clone(), 'k': k.detach().clone(), 'v': v.detach().clone()}
+            
             attn = (q @ k.transpose(-2, -1)) * self.scale
             attn = attn.softmax(dim=-1)
+            
+            # Store attention weights for analysis
+            if self.capture_attention:
+                self.last_attention_weights = attn.detach().clone()
+            
             attn = self.attn_drop(attn)
             x = (attn @ v).transpose(1, 2).reshape(B, N, C)
 
